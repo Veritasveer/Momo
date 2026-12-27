@@ -1,0 +1,800 @@
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Red Rose</title>
+    <!-- Single reliable Three.js r128 script with no external addon dependencies -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #0b0708;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+
+        #canvas-container {
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            cursor: grab;
+        }
+
+        #canvas-container:active {
+            cursor: grabbing;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <script>
+        let scene, camera, renderer;
+        let roseGroup, dustSystem;
+        let clock = new THREE.Clock();
+
+        // --- Custom Self-Contained Orbit State (no external OrbitControls needed) ---
+        let isDragging = false;
+        let lastPointerX = 0;
+        let lastPointerY = 0;
+        let spherical = {
+            radius: 5.4,
+            theta: 0.0,     // Horizontal orbit angle
+            phi: 1.28       // Vertical tilt angle
+        };
+        let targetSpherical = {
+            radius: 5.4,
+            theta: 0.0,
+            phi: 1.28
+        };
+        const targetCenter = new THREE.Vector3(0, 0.25, 0);
+        let autoRotate = true;
+        let autoRotateResumeTimer = null;
+        let lastPinchDist = null;
+
+        /**
+         * Creates a subtle deep warm charcoal-to-obsidian radial gradient background texture.
+         */
+        function createStudioBackground() {
+            const size = 512;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+
+            const grad = ctx.createRadialGradient(
+                size * 0.5, size * 0.44, size * 0.04,
+                size * 0.5, size * 0.5, size * 0.68
+            );
+            grad.addColorStop(0.0, '#26181b');
+            grad.addColorStop(0.45, '#130c0e');
+            grad.addColorStop(1.0, '#060405');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, size, size);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.encoding = THREE.sRGBEncoding;
+            return tex;
+        }
+
+        /**
+         * Generates procedural CanvasTextures for velvety rose petals:
+         * - Albedo: deep burgundy base transitioning to lush ruby-crimson with radial micro-veins
+         * - Bump: fine radial striations + subtle velvety micro-grain
+         * - Roughness: velvet matte center (0.80–0.92), slightly softer sheen near curled outer lip
+         */
+        function createPetalTextures(variant = 'mid') {
+            const size = 512;
+
+            const aCanvas = document.createElement('canvas');
+            aCanvas.width = size;
+            aCanvas.height = size;
+            const aCtx = aCanvas.getContext('2d');
+
+            const grad = aCtx.createLinearGradient(0, size, 0, 0);
+            if (variant === 'inner') {
+                grad.addColorStop(0.0, '#1b0206');
+                grad.addColorStop(0.32, '#470410');
+                grad.addColorStop(0.75, '#7a081c');
+                grad.addColorStop(1.0, '#9e0e26');
+            } else if (variant === 'mid') {
+                grad.addColorStop(0.0, '#260309');
+                grad.addColorStop(0.28, '#660718');
+                grad.addColorStop(0.70, '#a60d25');
+                grad.addColorStop(0.92, '#c41631');
+                grad.addColorStop(1.0, '#d6263f');
+            } else {
+                grad.addColorStop(0.0, '#33040c');
+                grad.addColorStop(0.26, '#7a081c');
+                grad.addColorStop(0.68, '#b8112b');
+                grad.addColorStop(0.90, '#d11f3a');
+                grad.addColorStop(1.0, '#e3344d');
+            }
+            aCtx.fillStyle = grad;
+            aCtx.fillRect(0, 0, size, size);
+
+            const bCanvas = document.createElement('canvas');
+            bCanvas.width = size;
+            bCanvas.height = size;
+            const bCtx = bCanvas.getContext('2d');
+            bCtx.fillStyle = '#808080';
+            bCtx.fillRect(0, 0, size, size);
+
+            const rCanvas = document.createElement('canvas');
+            rCanvas.width = size;
+            rCanvas.height = size;
+            const rCtx = rCanvas.getContext('2d');
+            const rGrad = rCtx.createLinearGradient(0, size, 0, 0);
+            // Higher value = rougher (velvet matte)
+            rGrad.addColorStop(0.0, '#dedede');
+            rGrad.addColorStop(0.55, '#d4d4d4');
+            rGrad.addColorStop(0.88, '#bcbcbc');
+            rGrad.addColorStop(1.0, '#a6a6a6');
+            rCtx.fillStyle = rGrad;
+            rCtx.fillRect(0, 0, size, size);
+
+            // Fine radial veins fanning from attachment base
+            const veinCount = 52;
+            for (let i = 0; i < veinCount; i++) {
+                const t = i / (veinCount - 1);
+                const startX = size * 0.5 + (t - 0.5) * size * 0.26;
+                const endX = t * size;
+                const ctrlX = (startX + endX) * 0.5 + (t - 0.5) * 44;
+
+                aCtx.beginPath();
+                aCtx.moveTo(startX, size);
+                aCtx.quadraticCurveTo(ctrlX, size * 0.5, endX, 0);
+                aCtx.strokeStyle = i % 2 === 0 ? 'rgba(30, 2, 7, 0.24)' : 'rgba(255, 95, 115, 0.09)';
+                aCtx.lineWidth = i % 3 === 0 ? 1.8 : 0.9;
+                aCtx.stroke();
+
+                bCtx.beginPath();
+                bCtx.moveTo(startX, size);
+                bCtx.quadraticCurveTo(ctrlX, size * 0.5, endX, 0);
+                bCtx.strokeStyle = i % 2 === 0 ? 'rgba(185, 185, 185, 0.35)' : 'rgba(92, 92, 92, 0.25)';
+                bCtx.lineWidth = 1.4;
+                bCtx.stroke();
+
+                rCtx.beginPath();
+                rCtx.moveTo(startX, size);
+                rCtx.quadraticCurveTo(ctrlX, size * 0.5, endX, 0);
+                rCtx.strokeStyle = 'rgba(125, 125, 125, 0.2)';
+                rCtx.lineWidth = 1.0;
+                rCtx.stroke();
+            }
+
+            // Organic velvety micro-grain noise
+            for (let i = 0; i < 8500; i++) {
+                const gx = Math.random() * size;
+                const gy = Math.random() * size;
+                const v = Math.random() > 0.5 ? 255 : 0;
+                bCtx.fillStyle = `rgba(${v},${v},${v},0.065)`;
+                bCtx.fillRect(gx, gy, 1.5, 1.5);
+            }
+
+            const albedo = new THREE.CanvasTexture(aCanvas);
+            albedo.encoding = THREE.sRGBEncoding;
+            const bump = new THREE.CanvasTexture(bCanvas);
+            const roughness = new THREE.CanvasTexture(rCanvas);
+
+            return { albedo, bump, roughness };
+        }
+
+        /**
+         * Generates realistic glossy dark forest-green leaf textures with midrib and lateral veins.
+         */
+        function createLeafTextures() {
+            const size = 512;
+            const aCanvas = document.createElement('canvas');
+            aCanvas.width = size;
+            aCanvas.height = size;
+            const aCtx = aCanvas.getContext('2d');
+
+            const bCanvas = document.createElement('canvas');
+            bCanvas.width = size;
+            bCanvas.height = size;
+            const bCtx = bCanvas.getContext('2d');
+
+            const grad = aCtx.createLinearGradient(0, size, 0, 0);
+            grad.addColorStop(0.0, '#0d2110');
+            grad.addColorStop(0.55, '#183a1c');
+            grad.addColorStop(1.0, '#234c25');
+            aCtx.fillStyle = grad;
+            aCtx.fillRect(0, 0, size, size);
+
+            bCtx.fillStyle = '#808080';
+            bCtx.fillRect(0, 0, size, size);
+
+            // Central midrib
+            aCtx.beginPath();
+            aCtx.moveTo(size * 0.5, size);
+            aCtx.lineTo(size * 0.5, 0);
+            aCtx.strokeStyle = 'rgba(78, 126, 66, 0.55)';
+            aCtx.lineWidth = 4;
+            aCtx.stroke();
+
+            bCtx.beginPath();
+            bCtx.moveTo(size * 0.5, size);
+            bCtx.lineTo(size * 0.5, 0);
+            bCtx.strokeStyle = '#d4d4d4';
+            bCtx.lineWidth = 5;
+            bCtx.stroke();
+
+            // Lateral veins
+            for (let i = 1; i <= 11; i++) {
+                const y = size - (i / 12) * size * 0.92;
+                const spread = size * 0.44 * Math.sin((i / 12) * Math.PI);
+
+                [-1, 1].forEach(dir => {
+                    aCtx.beginPath();
+                    aCtx.moveTo(size * 0.5, y);
+                    aCtx.quadraticCurveTo(size * 0.5 + dir * spread * 0.5, y - 16, size * 0.5 + dir * spread, y - 48);
+                    aCtx.strokeStyle = 'rgba(10, 26, 12, 0.45)';
+                    aCtx.lineWidth = 1.6;
+                    aCtx.stroke();
+
+                    bCtx.beginPath();
+                    bCtx.moveTo(size * 0.5, y);
+                    bCtx.quadraticCurveTo(size * 0.5 + dir * spread * 0.5, y - 16, size * 0.5 + dir * spread, y - 48);
+                    bCtx.strokeStyle = '#555555';
+                    bCtx.lineWidth = 2.0;
+                    bCtx.stroke();
+                });
+            }
+
+            const albedo = new THREE.CanvasTexture(aCanvas);
+            albedo.encoding = THREE.sRGBEncoding;
+            const bump = new THREE.CanvasTexture(bCanvas);
+            return { albedo, bump };
+        }
+
+        /**
+         * Generates fibrous dark-green stem textures.
+         */
+        function createStemTextures() {
+            const size = 256;
+            const aCanvas = document.createElement('canvas');
+            aCanvas.width = size;
+            aCanvas.height = size;
+            const aCtx = aCanvas.getContext('2d');
+            aCtx.fillStyle = '#1b381d';
+            aCtx.fillRect(0, 0, size, size);
+
+            const bCanvas = document.createElement('canvas');
+            bCanvas.width = size;
+            bCanvas.height = size;
+            const bCtx = bCanvas.getContext('2d');
+            bCtx.fillStyle = '#808080';
+            bCtx.fillRect(0, 0, size, size);
+
+            for (let i = 0; i < 160; i++) {
+                const x = Math.random() * size;
+                const tone = Math.random();
+                aCtx.strokeStyle = tone > 0.5 ? 'rgba(65, 96, 48, 0.25)' : 'rgba(28, 16, 18, 0.25)';
+                aCtx.lineWidth = 1 + Math.random() * 1.5;
+                aCtx.beginPath();
+                aCtx.moveTo(x, 0);
+                aCtx.lineTo(x + (Math.random() - 0.5) * 6, size);
+                aCtx.stroke();
+
+                bCtx.strokeStyle = tone > 0.5 ? '#a8a8a8' : '#5c5c5c';
+                bCtx.lineWidth = 1.2;
+                bCtx.beginPath();
+                bCtx.moveTo(x, 0);
+                bCtx.lineTo(x, size);
+                bCtx.stroke();
+            }
+
+            const albedo = new THREE.CanvasTexture(aCanvas);
+            albedo.encoding = THREE.sRGBEncoding;
+            const bump = new THREE.CanvasTexture(bCanvas);
+            return { albedo, bump };
+        }
+
+        /**
+         * Sculpts a curved, cupped rose petal with an organic curled top lip and ruffled edge.
+         */
+        function createPetalGeometry(width, height, curl, cup, ruffle) {
+            const segX = 18;
+            const segY = 18;
+            const geo = new THREE.PlaneGeometry(width, height, segX, segY);
+            const pos = geo.attributes.position;
+
+            for (let i = 0; i < pos.count; i++) {
+                const u = pos.getX(i) / (width / 2); // -1 to 1
+                const v = (pos.getY(i) + height / 2) / height; // 0 (bottom) to 1 (top)
+
+                const widthProfile = Math.sin(Math.pow(v, 0.84) * Math.PI * 0.82) * 0.90 + 0.14 * (1 - v);
+                const x = u * (width / 2) * widthProfile;
+
+                const topDip = Math.pow(Math.abs(u), 2.3) * (v * v) * 0.12;
+                const y = (v - 0.08) * height - topDip;
+
+                // Deep natural cupping across width
+                const cupZ = -Math.pow(u, 2) * cup * (0.35 + 0.65 * v);
+
+                // Characteristic outward roll along the top petal edge
+                const curlZ = Math.pow(v, 2.7) * curl * (1 - Math.abs(u) * 0.22);
+
+                // Subtle organic ruffle along rim
+                const ruffleWave = Math.sin(u * Math.PI * 2.1 + v * 1.5) * Math.pow(v, 1.8) * ruffle;
+
+                pos.setXYZ(i, x, y, cupZ + curlZ + ruffleWave);
+            }
+
+            geo.computeVertexNormals();
+            return geo;
+        }
+
+        /**
+         * Creates a realistic serrated-edge rose leaf or pointed sepal geometry.
+         */
+        function createLeafGeometry(width, length, serrationAmt = 0.048) {
+            const segX = 12;
+            const segY = 18;
+            const geo = new THREE.PlaneGeometry(width, length, segX, segY);
+            const pos = geo.attributes.position;
+
+            for (let i = 0; i < pos.count; i++) {
+                const u = pos.getX(i) / (width / 2);
+                const v = (pos.getY(i) + length / 2) / length;
+
+                const serration = 1.0 + serrationAmt * Math.sin(v * Math.PI * 18) * Math.pow(Math.abs(u), 1.4);
+                const shape = Math.sin(v * Math.PI) * Math.pow(1 - v * 0.28, 0.35) * serration;
+                const x = u * (width / 2) * shape;
+                const y = v * length;
+
+                const veinFold = Math.abs(u) * 0.085 * Math.sin(v * Math.PI);
+                const arch = -Math.pow(v, 1.75) * 0.44;
+                pos.setXYZ(i, x, y, veinFold + arch);
+            }
+
+            geo.computeVertexNormals();
+            return geo;
+        }
+
+        /**
+         * Assembles the photorealistic 3D red rose with 58 Fibonacci/golden-angle spiral petals,
+         * 5 sepals, curved stem, thorns, and compound serrated leaves.
+         */
+        function buildRose() {
+            roseGroup = new THREE.Group();
+
+            const innerTex = createPetalTextures('inner');
+            const midTex = createPetalTextures('mid');
+            const outerTex = createPetalTextures('outer');
+
+            const makePetalMat = (tex, emissiveHex) => new THREE.MeshPhysicalMaterial({
+                map: tex.albedo,
+                bumpMap: tex.bump,
+                bumpScale: 0.025,
+                roughnessMap: tex.roughness,
+                roughness: 0.90,
+                metalness: 0.02,
+                emissive: new THREE.Color(emissiveHex),
+                emissiveIntensity: 0.24,
+                clearcoat: 0.08,
+                clearcoatRoughness: 0.72,
+                side: THREE.DoubleSide
+            });
+
+            const innerPetalMat = makePetalMat(innerTex, '#1a0206');
+            const midPetalMat = makePetalMat(midTex, '#240308');
+            const outerPetalMat = makePetalMat(outerTex, '#2b040a');
+
+            const bloomGroup = new THREE.Group();
+            bloomGroup.position.y = 0.85;
+
+            // Tight deep-burgundy core bud
+            const coreGeo = new THREE.SphereGeometry(0.24, 18, 18);
+            const coreMesh = new THREE.Mesh(coreGeo, innerPetalMat);
+            coreMesh.scale.set(0.95, 1.38, 0.95);
+            coreMesh.position.y = 0.34;
+            coreMesh.castShadow = true;
+            coreMesh.receiveShadow = true;
+            bloomGroup.add(coreMesh);
+
+            // 58 sculpted petals arranged in a continuous golden-angle (137.508°) Fibonacci spiral
+            const goldenAngle = 2.399963229728653;
+            const totalPetals = 58;
+
+            const innerGeo = createPetalGeometry(0.58, 0.92, 0.16, 0.42, 0.015);
+            const midGeo = createPetalGeometry(0.92, 1.18, 0.34, 0.33, 0.032);
+            const outerGeo = createPetalGeometry(1.26, 1.34, 0.56, 0.24, 0.048);
+
+            for (let i = 0; i < totalPetals; i++) {
+                const t = i / (totalPetals - 1); // 0 = innermost bud, 1 = outermost petal
+                const angle = i * goldenAngle;
+
+                let geo, mat;
+                if (t < 0.30) {
+                    geo = innerGeo;
+                    mat = innerPetalMat;
+                } else if (t < 0.66) {
+                    geo = midGeo;
+                    mat = midPetalMat;
+                } else {
+                    geo = outerGeo;
+                    mat = outerPetalMat;
+                }
+
+                const radius = 0.09 + Math.pow(t, 0.85) * 0.46;
+                const tilt = 0.12 + Math.pow(t, 1.18) * 1.12;
+                const yOffset = 0.18 - t * 0.30;
+                const scale = 0.72 + t * 0.46;
+
+                const pivot = new THREE.Group();
+                pivot.rotation.y = angle;
+                pivot.position.y = yOffset;
+
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.scale.set(scale, scale, scale);
+                mesh.position.z = radius;
+                mesh.rotation.x = tilt;
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+
+                pivot.add(mesh);
+                bloomGroup.add(pivot);
+            }
+
+            // Stem & Leaf materials
+            const stemTex = createStemTextures();
+            const stemMat = new THREE.MeshStandardMaterial({
+                map: stemTex.albedo,
+                bumpMap: stemTex.bump,
+                bumpScale: 0.03,
+                roughness: 0.56,
+                metalness: 0.04,
+                side: THREE.DoubleSide
+            });
+
+            const leafTex = createLeafTextures();
+            const leafMat = new THREE.MeshPhysicalMaterial({
+                map: leafTex.albedo,
+                bumpMap: leafTex.bump,
+                bumpScale: 0.035,
+                roughness: 0.32,
+                metalness: 0.03,
+                clearcoat: 0.48,
+                clearcoatRoughness: 0.25,
+                side: THREE.DoubleSide
+            });
+
+            // Receptacle (bulb under bloom)
+            const receptacleGeo = new THREE.SphereGeometry(0.36, 18, 18);
+            const receptacle = new THREE.Mesh(receptacleGeo, stemMat);
+            receptacle.scale.set(0.95, 0.90, 0.95);
+            receptacle.position.y = -0.28;
+            receptacle.castShadow = true;
+            bloomGroup.add(receptacle);
+
+            // Calyx: 5 curved pointed sepals underneath the bloom
+            const sepalGeo = createLeafGeometry(0.30, 0.92, 0.015);
+            for (let i = 0; i < 5; i++) {
+                const angle = (i / 5) * Math.PI * 2 + 0.32;
+                const pivot = new THREE.Group();
+                pivot.rotation.y = angle;
+                pivot.position.y = -0.24;
+
+                const sepal = new THREE.Mesh(sepalGeo, leafMat);
+                sepal.position.z = 0.22;
+                sepal.rotation.x = 1.72;
+                sepal.castShadow = true;
+                pivot.add(sepal);
+                bloomGroup.add(pivot);
+            }
+
+            roseGroup.add(bloomGroup);
+
+            // Tapered organic curved stem
+            const stemCurve = new THREE.CatmullRomCurve3([
+                new THREE.Vector3(0, 0.56, 0),
+                new THREE.Vector3(0.05, -0.45, 0.04),
+                new THREE.Vector3(-0.08, -1.65, -0.02),
+                new THREE.Vector3(-0.02, -3.05, 0.05)
+            ]);
+            const stemGeo = new THREE.TubeGeometry(stemCurve, 28, 0.088, 14, false);
+            const stemMesh = new THREE.Mesh(stemGeo, stemMat);
+            stemMesh.castShadow = true;
+            stemMesh.receiveShadow = true;
+            roseGroup.add(stemMesh);
+
+            // Small curved reddish-brown thorns
+            const thornMat = new THREE.MeshStandardMaterial({
+                color: 0x421c1d,
+                roughness: 0.44,
+                metalness: 0.05
+            });
+            const thornGeo = new THREE.ConeGeometry(0.046, 0.20, 8);
+            [
+                { t: 0.25, rotY: 0.65 },
+                { t: 0.48, rotY: 3.10 },
+                { t: 0.72, rotY: 1.95 }
+            ].forEach(tp => {
+                const p = stemCurve.getPoint(tp.t);
+                const thorn = new THREE.Mesh(thornGeo, thornMat);
+                thorn.position.copy(p);
+                thorn.rotation.z = -Math.PI / 2.15;
+                thorn.rotation.y = tp.rotY;
+                thorn.position.x += Math.cos(tp.rotY) * 0.08;
+                thorn.position.z -= Math.sin(tp.rotY) * 0.08;
+                thorn.castShadow = true;
+                roseGroup.add(thorn);
+            });
+
+            // Compound serrated leaves along the stem
+            const addCompoundLeaf = (point, sideDir, scale = 1, tiltZ = 1.05) => {
+                const branch = new THREE.Group();
+                branch.position.copy(point);
+                branch.rotation.y = sideDir;
+
+                const petioleGeo = new THREE.CylinderGeometry(0.020, 0.030, 0.56, 8);
+                const petiole = new THREE.Mesh(petioleGeo, stemMat);
+                petiole.rotation.z = tiltZ;
+                petiole.position.set(Math.sin(tiltZ) * 0.26, Math.cos(tiltZ) * 0.26, 0);
+                petiole.castShadow = true;
+                branch.add(petiole);
+
+                // Main terminal leaflet
+                const mainLeafGeo = createLeafGeometry(0.76 * scale, 1.42 * scale);
+                const mainLeaf = new THREE.Mesh(mainLeafGeo, leafMat);
+                mainLeaf.position.set(Math.sin(tiltZ) * 0.50, Math.cos(tiltZ) * 0.50, 0);
+                mainLeaf.rotation.x = 0.48;
+                mainLeaf.rotation.z = -1.10;
+                mainLeaf.castShadow = true;
+                mainLeaf.receiveShadow = true;
+                branch.add(mainLeaf);
+
+                // Pair of smaller side leaflets
+                const sideLeafGeo = createLeafGeometry(0.46 * scale, 0.86 * scale);
+                [-1, 1].forEach(dir => {
+                    const sl = new THREE.Mesh(sideLeafGeo, leafMat);
+                    sl.position.set(Math.sin(tiltZ) * 0.34, Math.cos(tiltZ) * 0.34, dir * 0.08 * scale);
+                    sl.rotation.x = 0.52 + dir * 0.52;
+                    sl.rotation.z = -1.05;
+                    sl.castShadow = true;
+                    branch.add(sl);
+                });
+
+                roseGroup.add(branch);
+            };
+
+            addCompoundLeaf(stemCurve.getPoint(0.36), 0.38, 0.90, 1.04);
+            addCompoundLeaf(stemCurve.getPoint(0.58), Math.PI + 0.25, 1.02, 1.12);
+            addCompoundLeaf(stemCurve.getPoint(0.78), -0.85, 0.78, 1.16);
+
+            scene.add(roseGroup);
+        }
+
+        /**
+         * Creates subtle drifting golden-rose dust motes in the background.
+         */
+        function createAmbientDust() {
+            const count = 85;
+            const positions = new Float32Array(count * 3);
+            for (let i = 0; i < count; i++) {
+                const r = 2.6 + Math.random() * 6.5;
+                const theta = Math.random() * Math.PI * 2;
+                positions[i * 3] = Math.cos(theta) * r;
+                positions[i * 3 + 1] = (Math.random() - 0.5) * 8.0;
+                positions[i * 3 + 2] = Math.sin(theta) * r;
+            }
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+            const texCanvas = document.createElement('canvas');
+            texCanvas.width = 32;
+            texCanvas.height = 32;
+            const ctx = texCanvas.getContext('2d');
+            const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            grad.addColorStop(0, 'rgba(255, 224, 210, 0.92)');
+            grad.addColorStop(0.4, 'rgba(255, 180, 175, 0.38)');
+            grad.addColorStop(1, 'rgba(255, 140, 140, 0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 32, 32);
+
+            const mat = new THREE.PointsMaterial({
+                size: 0.085,
+                map: new THREE.CanvasTexture(texCanvas),
+                transparent: true,
+                opacity: 0.45,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            dustSystem = new THREE.Points(geo, mat);
+            scene.add(dustSystem);
+        }
+
+        /**
+         * Binds direct pointer/mouse/touch/wheel listeners for smooth drag-to-rotate and zoom.
+         */
+        function bindControls(domElement) {
+            const pauseAutoRotate = () => {
+                autoRotate = false;
+                if (autoRotateResumeTimer) clearTimeout(autoRotateResumeTimer);
+            };
+
+            const scheduleAutoRotateResume = () => {
+                if (autoRotateResumeTimer) clearTimeout(autoRotateResumeTimer);
+                autoRotateResumeTimer = setTimeout(() => {
+                    autoRotate = true;
+                }, 1400);
+            };
+
+            domElement.addEventListener('pointerdown', (e) => {
+                isDragging = true;
+                lastPointerX = e.clientX;
+                lastPointerY = e.clientY;
+                pauseAutoRotate();
+            });
+
+            window.addEventListener('pointermove', (e) => {
+                if (!isDragging) return;
+                const dx = e.clientX - lastPointerX;
+                const dy = e.clientY - lastPointerY;
+                lastPointerX = e.clientX;
+                lastPointerY = e.clientY;
+
+                targetSpherical.theta -= dx * 0.008;
+                targetSpherical.phi = Math.max(0.28, Math.min(Math.PI - 0.35, targetSpherical.phi - dy * 0.007));
+            });
+
+            window.addEventListener('pointerup', () => {
+                if (isDragging) {
+                    isDragging = false;
+                    scheduleAutoRotateResume();
+                }
+            });
+
+            domElement.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                pauseAutoRotate();
+                targetSpherical.radius = Math.max(2.6, Math.min(9.5, targetSpherical.radius + e.deltaY * 0.004));
+                scheduleAutoRotateResume();
+            }, { passive: false });
+
+            // Pinch-to-zoom for touchscreens
+            domElement.addEventListener('touchstart', (e) => {
+                if (e.touches.length === 2) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    lastPinchDist = Math.hypot(dx, dy);
+                    pauseAutoRotate();
+                }
+            }, { passive: true });
+
+            domElement.addEventListener('touchmove', (e) => {
+                if (e.touches.length === 2 && lastPinchDist !== null) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    const dist = Math.hypot(dx, dy);
+                    const delta = lastPinchDist - dist;
+                    lastPinchDist = dist;
+                    targetSpherical.radius = Math.max(2.6, Math.min(9.5, targetSpherical.radius + delta * 0.015));
+                }
+            }, { passive: true });
+
+            domElement.addEventListener('touchend', () => {
+                if (lastPinchDist !== null) {
+                    lastPinchDist = null;
+                    scheduleAutoRotateResume();
+                }
+            }, { passive: true });
+        }
+
+        function updateCameraPosition() {
+            const sinPhi = Math.sin(spherical.phi);
+            camera.position.set(
+                targetCenter.x + spherical.radius * sinPhi * Math.sin(spherical.theta),
+                targetCenter.y + spherical.radius * Math.cos(spherical.phi),
+                targetCenter.z + spherical.radius * sinPhi * Math.cos(spherical.theta)
+            );
+            camera.lookAt(targetCenter);
+        }
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = createStudioBackground();
+
+            camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 1.4, 5.2);
+            camera.lookAt(targetCenter);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+            renderer.outputEncoding = THREE.sRGBEncoding;
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.15;
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+            const container = document.getElementById('canvas-container');
+            container.appendChild(renderer.domElement);
+
+            // --- Studio-Grade Cinematic Lighting ---
+            // Soft warm-to-deep-rose hemisphere ambient fill so shadows stay rich
+            const hemiLight = new THREE.HemisphereLight(0xffebe6, 0x2a1418, 0.9);
+            scene.add(hemiLight);
+
+            // Warm key light from above-front-right
+            const keyLight = new THREE.DirectionalLight(0xfff0e4, 2.2);
+            keyLight.position.set(4.5, 7.0, 5.5);
+            keyLight.castShadow = true;
+            keyLight.shadow.mapSize.width = 1024;
+            keyLight.shadow.mapSize.height = 1024;
+            keyLight.shadow.bias = -0.0005;
+            scene.add(keyLight);
+
+            // Subtle cool-neutral fill light from left
+            const fillLight = new THREE.DirectionalLight(0xb2cbf2, 0.65);
+            fillLight.position.set(-5.0, 2.0, 3.5);
+            scene.add(fillLight);
+
+            // Strong warm-rose rim/back light illuminating translucent outer petal edges
+            const rimLight = new THREE.DirectionalLight(0xff385c, 2.1);
+            rimLight.position.set(-2.5, 3.8, -5.2);
+            scene.add(rimLight);
+
+            // Gentle front-lower bounce light for the underside of the curled petals
+            const bounceLight = new THREE.PointLight(0xffb5a7, 0.55, 14);
+            bounceLight.position.set(1.2, -2.2, 3.6);
+            scene.add(bounceLight);
+
+            buildRose();
+            createAmbientDust();
+            bindControls(renderer.domElement);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const t = clock.getElapsedTime();
+
+            if (autoRotate) {
+                targetSpherical.theta += 0.0065;
+            }
+
+            // Smooth damping interpolation
+            spherical.theta += (targetSpherical.theta - spherical.theta) * 0.08;
+            spherical.phi += (targetSpherical.phi - spherical.phi) * 0.08;
+            spherical.radius += (targetSpherical.radius - spherical.radius) * 0.08;
+            updateCameraPosition();
+
+            if (roseGroup) {
+                roseGroup.position.y = Math.sin(t * 0.95) * 0.05;
+                roseGroup.rotation.z = Math.sin(t * 0.55) * 0.035;
+            }
+
+            if (dustSystem) {
+                dustSystem.rotation.y = t * 0.025;
+                dustSystem.position.y = Math.sin(t * 0.25) * 0.12;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.onload = function () {
+            init();
+            animate();
+        };
+    </script>
+</body>
+</html>
+```
